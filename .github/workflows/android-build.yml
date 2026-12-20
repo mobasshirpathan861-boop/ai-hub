@@ -1,0 +1,60 @@
+name: AI HUB APK Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Choose APK build type"
+        required: true
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Debug APK
+        if: ${{ github.event_name == 'push' || inputs.build_type == 'debug' }}
+        run: gradle --no-daemon assembleDebug
+
+      - name: Build Release APK (unsigned)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
+        run: gradle --no-daemon assembleRelease
+
+      - name: Upload Debug APK
+        if: ${{ github.event_name == 'push' || inputs.build_type == 'debug' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-HUB-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-HUB-release-apk-unsigned
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
