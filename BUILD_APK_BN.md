@@ -31,3 +31,7 @@ Windows/desktop local build-এর জন্য `tools/build-local.bat` ব্�
 - JDK: 17
 - Compile SDK: 35
 - Wrapper properties এবং launcher script অন্তর্ভুক্ত।
+
+## API Key Manager
+
+The app includes an encrypted local key manager for Gemini, OpenAI, Anthropic (Claude), and DeepSeek. Open the app menu → **API KEY MANAGER** to save or remove a key. Android Keystore protects the encryption key and the saved values are stored as AES/GCM ciphertext. This is key storage only; it does not yet connect chat requests to those providers.

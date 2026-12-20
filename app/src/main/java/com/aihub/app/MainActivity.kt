@@ -1,6 +1,14 @@
 package com.aihub.app
 
 import android.os.Bundle
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -81,6 +89,49 @@ private val tools = listOf(
     AiTool("Cursor", "Coding", "AI-powered code editor for software development.", "https://www.cursor.com", "⌁")
 )
 
+private object SecureApiKeyStore {
+    private const val PREFS = "ai_hub_secure_keys"
+    private const val KEY_ALIAS = "ai_hub_api_key_encryption_v1"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+    private fun secretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true)
+            .build())
+        return generator.generateKey()
+    }
+
+    fun save(context: android.content.Context, provider: String, value: String) {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        val payload = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().putString(provider, payload).apply()
+    }
+
+    fun exists(context: android.content.Context, provider: String): Boolean =
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).contains(provider)
+
+    fun read(context: android.content.Context, provider: String): String? = try {
+        val payload = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getString(provider, null) ?: return null
+        val parts = payload.split(":", limit = 2)
+        if (parts.size != 2) return null
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)))
+        String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
+    } catch (_: Exception) { null }
+
+    fun remove(context: android.content.Context, provider: String) {
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().remove(provider).apply()
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,6 +175,7 @@ private fun AiHubApp(
     var selectedTool by remember { mutableStateOf<AiTool?>(null) }
     var selectedPlugin by remember { mutableStateOf<NativePlugin?>(null) }
     var showPluginStore by remember { mutableStateOf(false) }
+    var showApiKeyManager by remember { mutableStateOf(false) }
     var installedConnectors by remember { mutableStateOf(initialInstalledConnectors) }
     var activeConnector by remember { mutableStateOf(initialActiveConnector) }
     val providerPlugins = listOf(
@@ -154,6 +206,12 @@ private fun AiHubApp(
                             Text("Add and manage your AI connectors", color = Muted, fontSize = 11.sp)
                         }
                         FilledIconButton(onClick = { showPluginStore = true }, colors = IconButtonDefaults.filledIconButtonColors(containerColor = Yellow, contentColor = Color.Black)) { Icon(Icons.Default.Add, "Add plugin") }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = { showApiKeyManager = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Yellow)) {
+                        Icon(Icons.Default.Key, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("API KEY MANAGER", fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.height(14.dp))
                     Text("INSTALLED PLUGINS", color = Yellow, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 1.sp)
@@ -246,6 +304,9 @@ private fun AiHubApp(
                 } },
                 confirmButton = { TextButton(onClick = { showPluginStore = false; drawerOpen = true }) { Text("DONE", color = Yellow) } }
             )
+        }
+        if (showApiKeyManager) {
+            ApiKeyManagerDialog(onClose = { showApiKeyManager = false })
         }
         selectedTool?.let { tool ->
             AlertDialog(onDismissRequest = { selectedTool = null }, containerColor = Panel,
@@ -383,4 +444,70 @@ private fun ToolCard(tool: AiTool, saved: Boolean, onSave: () -> Unit, onClick: 
         IconButton(onClick = onSave) { Icon(if (saved) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = "Save", tint = if (saved) Yellow else Muted) }
         Icon(Icons.Default.ChevronRight, null, tint = Yellow)
     }
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ApiKeyManagerDialog(onClose: () -> Unit) {
+    val context = LocalContext.current
+    val providers = listOf("Gemini", "OpenAI", "Anthropic (Claude)", "DeepSeek")
+    var provider by remember { mutableStateOf(providers.first()) }
+    var keyInput by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(SecureApiKeyStore.exists(context, provider)) }
+    var status by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = Panel,
+        title = { Text("API KEY MANAGER", color = Color.White, fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Choose an AI provider", color = Muted, fontSize = 12.sp)
+                Box {
+                    OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)) {
+                        Text(provider, modifier = Modifier.weight(1f)); Icon(Icons.Default.ArrowDropDown, null, tint = Yellow)
+                    }
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        providers.forEach { name -> DropdownMenuItem(text = { Text(name) }, onClick = {
+                            provider = name; keyInput = ""; saved = SecureApiKeyStore.exists(context, name); status = ""; expanded = false
+                        }) }
+                    }
+                }
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Paste API Key") },
+                    placeholder = { Text("Enter key here") },
+                    singleLine = true,
+                    visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    trailingIcon = { IconButton(onClick = { showKey = !showKey }) { Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, null, tint = Muted) } },
+                    colors = fieldColors()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = showKey, onCheckedChange = { showKey = it }, colors = CheckboxDefaults.colors(checkedColor = Yellow, checkmarkColor = Color.Black))
+                    Text("Show key", color = Muted, fontSize = 11.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text(if (saved) "KEY SAVED" else "NO KEY SAVED", color = if (saved) Yellow else Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+                Text("Keys are encrypted on this device using Android Keystore. Never share your key or add it to public source code.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+                if (status.isNotBlank()) Text(status, color = Yellow, fontSize = 11.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (keyInput.isBlank()) status = "Enter an API key first."
+                else try { SecureApiKeyStore.save(context, provider, keyInput.trim()); keyInput = ""; saved = true; status = "Encrypted key saved on this device." }
+                catch (_: Exception) { status = "Could not save the key on this device." }
+            }) { Text("SAVE KEY", color = Yellow, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { SecureApiKeyStore.remove(context, provider); saved = false; keyInput = ""; status = "Saved key removed." }) { Text("REMOVE", color = Color(0xFFFF8A80)) }
+                TextButton(onClick = onClose) { Text("DONE", color = Muted) }
+            }
+        }
+    )
 }

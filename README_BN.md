@@ -32,3 +32,11 @@ Minimum SDK: 24 (Android 7.0)
 
 ## Build options
 দুটি build পদ্ধতির পূর্ণ নির্দেশনা `BUILD_APK_BN.md` ফাইলে আছে। Cloud workflow: `.github/workflows/android-build.yml`; On-device helper: `tools/build-on-device.sh`। On-device build-এর আগে JDK 17 ও Android SDK প্রস্তুত করতে হবে।
+
+## API Key Manager
+
+- Open the left menu and tap **API KEY MANAGER**.
+- Choose Gemini, OpenAI, Anthropic (Claude), or DeepSeek.
+- Paste the provider's API key and tap **SAVE KEY**. Use **REMOVE** to delete it.
+- Keys are encrypted locally with an AES/GCM key held by Android Keystore; the app does not display saved keys again.
+- This manager only securely stores/removes keys. Provider API request integration is not yet connected, so saving a key alone will not make the chat return AI answers. Do not put real keys in screenshots, source code, or public repositories.
